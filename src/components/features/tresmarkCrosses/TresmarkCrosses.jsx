@@ -4,11 +4,8 @@ import { useSelector, useDispatch } from "react-redux";
 import { IndexCell } from "@/components/common/inputField/IndexCell";
 import { buildTresmarkCrossPremiumTable } from "@/components/utils/generateColumnsData";
 import { throttle } from "lodash";
-import { setTreasuryFowardsTenorsChanges } from "@/store/realtimeActionsSlicer/realtimeActionSlice";
 import { useLocation } from "react-router-dom";
 import { GetTresmarkCrossesPremiumsAPI } from "./TresmarkCrossesActions";
-
-const EMPTY_RATE_VALUE = null;
 
 const TresmarkCrosses = () => {
   const dispatch = useDispatch();
@@ -17,11 +14,11 @@ const TresmarkCrosses = () => {
   // ---------------- TABLE STATE ----------------
   const [dataSource, setDataSource] = useState([]);
   const [columnsData, setColumnsData] = useState([]);
+  const [premiumsSettled, setPremiumsSettled] = useState(false);
 
-  // ✅ refs to avoid stale closures in throttle
+  // refs to avoid stale closures in throttle
   const dataSourceRef = useRef([]);
-  const tresmarkRatesRef = useRef(null);
-
+  const pendingRatesRef = useRef([]); // buffered MQTT payloads (cleared after processing)
   const isTableInitialized = useRef(false);
 
   // ---------------- REDUX SELECTORS ----------------
@@ -37,73 +34,27 @@ const TresmarkCrosses = () => {
   const GetTresmarkCrossesPremiums = useSelector(
     (state) => state.TresmarkCrossesSlicer.GetTresmarkCrossesPremiums
   );
-  const treasuryFowardsTenorsChanges = useSelector(
-    (state) => state.RealtimeActionsSlice.treasuryFowardsTenorsChanges
-  );
-
-  // ---------------- FETCH ON MOUNT ----------------
-  useEffect(() => {
-    dispatch(GetTresmarkCrossesPremiumsAPI({}));
-  }, []);
-
-  // ---------------- INITIAL TABLE BUILD ----------------
-  useEffect(() => {
-    if (
-      isTableInitialized.current ||
-      !getAllTenorsRecords ||
-      !allInstrumentForTreasuryData
-    )
-      return;
-
-    try {
-      const getAllTenorsData = { tenors: getAllTenorsRecords.tenors };
-      const getAllInstrument = {
-        instruments: allInstrumentForTreasuryData.forwardInstruments,
-      };
-
-      // ✅ clean null check
-      const { crossesPremiumsRates = [] } = GetTresmarkCrossesPremiums ?? {};
-
-      const { rowData, columnsData: cols } = buildTresmarkCrossPremiumTable(
-        3,
-        crossesPremiumsRates,
-        getAllTenorsData,
-        getAllInstrument,
-        IndexCell
-      );
-
-      isTableInitialized.current = true;
-
-      if (rowData?.length) {
-        dataSourceRef.current = rowData;
-        setDataSource(rowData);
-        setColumnsData(cols);
-      }
-    } catch (error) {
-      console.error("Error building Tresmark Crosses table:", error);
-    }
-  }, [
-    allInstrumentForTreasuryData,
-    getAllTenorsRecords,
-    GetTresmarkCrossesPremiums,
-  ]);
-
 
   // ---------------- THROTTLED MQTT RATE UPDATE ----------------
   const throttledUpdateRef = useRef(
     throttle(() => {
-      const pending = tresmarkRatesRef.current;
-      if (!pending?.length) return;
+      // table abhi build nahi hua -> pending rates ko rehne do (clear mat karo)
+      if (!dataSourceRef.current.length) return;
 
-      // ✅ flatten all accumulated payloads
+      const pending = pendingRatesRef.current;
+      if (!pending.length) return;
+
+      // take the buffer and clear it so it doesn't grow forever / replay old data
+      pendingRatesRef.current = [];
+
       const allRates = pending.flatMap(
-        (payload) => payload.crossesPremiumsRates ?? []
+        (payload) => payload?.crossesPremiumsRates ?? []
       );
       if (!allRates.length) return;
 
-      // ✅ read from ref — no stale closure
       const updated = dataSourceRef.current.map((row) => {
-        const updatedRow = { ...row };
+        let updatedRow = row;
+        let changed = false;
 
         allRates.forEach((d) => {
           if (String(row.tenorID) !== String(d.tenorID)) return;
@@ -115,10 +66,18 @@ const TresmarkCrosses = () => {
           );
           if (!instrumentKey) return;
 
-          // ✅ replace instead of split — safe for all currency codes
           const currency = instrumentKey.replace("InstrumentID_", "");
-          updatedRow[`bid_${currency}`] = d.bidPremium;
-          updatedRow[`ask_${currency}`] = d.askPremium;
+
+          // copy row only once, only when something actually changes
+          if (!changed) {
+            updatedRow = { ...row };
+            changed = true;
+          }
+
+          // sirf tab overwrite karo jab MQTT mein value aayi ho —
+          // undefined/null se purani API value blank/0 na ho
+          if (d.bidPremium != null) updatedRow[`bid_${currency}`] = d.bidPremium;
+          if (d.askPremium != null) updatedRow[`ask_${currency}`] = d.askPremium;
         });
 
         return updatedRow;
@@ -129,15 +88,65 @@ const TresmarkCrosses = () => {
     }, 100)
   );
 
-  // ✅ keep ref in sync, trigger throttle
+  // ---------------- FETCH ON MOUNT ----------------
+  // premiumsSettled flips once the request has finished, whether it returned
+  // rates, came back empty ("No Record Found") or failed — the table must be
+  // built in all three cases, with zeros where there is no data.
   useEffect(() => {
-    if (tresmarkCrossPremiumRates) {
-      tresmarkRatesRef.current = [
-        ...(tresmarkRatesRef.current ?? []),
-        tresmarkCrossPremiumRates,
-      ];
-      throttledUpdateRef.current();
+    dispatch(GetTresmarkCrossesPremiumsAPI({})).finally(() =>
+      setPremiumsSettled(true)
+    );
+  }, [dispatch]);
+
+  // ---------------- INITIAL TABLE BUILD ----------------
+  useEffect(() => {
+    if (
+      isTableInitialized.current ||
+      !getAllTenorsRecords ||
+      !allInstrumentForTreasuryData ||
+      !premiumsSettled // ✅ API ka jawab aane tak wait karo (data khali ho to bhi build hoga)
+    )
+      return;
+
+    try {
+      const getAllTenorsData = { tenors: getAllTenorsRecords.tenors };
+      const getAllInstrument = {
+        instruments: allInstrumentForTreasuryData.forwardInstruments,
+      };
+      const { crossesPremiumsRates = [] } = GetTresmarkCrossesPremiums ?? {};
+
+      const { rowData, columnsData: cols } = buildTresmarkCrossPremiumTable(
+        3,
+        crossesPremiumsRates,
+        getAllTenorsData,
+        getAllInstrument,
+        IndexCell
+      );
+
+      if (rowData?.length) {
+        isTableInitialized.current = true;
+        dataSourceRef.current = rowData;
+        setDataSource(rowData);
+        setColumnsData(cols);
+
+        // table banne se pehle jo MQTT rates aayi thi unhe ab apply karo
+        if (pendingRatesRef.current.length) throttledUpdateRef.current();
+      }
+    } catch (error) {
+      console.error("Error building Tresmark Crosses table:", error);
     }
+  }, [
+    allInstrumentForTreasuryData,
+    getAllTenorsRecords,
+    GetTresmarkCrossesPremiums,
+    premiumsSettled,
+  ]);
+
+  // ---------------- BUFFER MQTT PAYLOADS + TRIGGER THROTTLE ----------------
+  useEffect(() => {
+    if (!tresmarkCrossPremiumRates) return;
+    pendingRatesRef.current.push(tresmarkCrossPremiumRates);
+    throttledUpdateRef.current();
   }, [tresmarkCrossPremiumRates]);
 
   // Cancel throttle on unmount only
