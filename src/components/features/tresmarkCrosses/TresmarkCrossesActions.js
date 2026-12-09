@@ -5,11 +5,11 @@ import { createAsyncThunk } from "@reduxjs/toolkit";
 
 export const GetTresmarkCrossesPremiumsAPI = createAsyncThunk(
   "watchlist/GetTresmarkCrossesPremiums", // A unique action type string
-  async ({ navigate }, { dispatch, rejectWithValue }) => {
+  async (Data, { dispatch, rejectWithValue }) => {
     try {
       let GetTresmarkCrossesPremiumsData = createPostAPI(
         watchListApi,
-        GetTresmarkCrossesPremiums.RequestMethod
+        GetTresmarkCrossesPremiums.RequestMethod,
       );
 
       const response = await GetTresmarkCrossesPremiumsData();
@@ -21,7 +21,7 @@ export const GetTresmarkCrossesPremiumsAPI = createAsyncThunk(
             responseMessage
               .toLowerCase()
               .includes(
-                "WatchList_WatchListServiceManager_GetTresmarkCrossesPremiums_01".toLowerCase()
+                "WatchList_WatchListServiceManager_GetTresmarkCrossesPremiums_01".toLowerCase(),
               )
           ) {
             console.log("", response.data);
@@ -33,7 +33,7 @@ export const GetTresmarkCrossesPremiumsAPI = createAsyncThunk(
             responseMessage
               .toLowerCase()
               .includes(
-                "WatchList_WatchListServiceManager_GetTresmarkCrossesPremiums_02".toLowerCase()
+                "WatchList_WatchListServiceManager_GetTresmarkCrossesPremiums_02".toLowerCase(),
               )
           ) {
             return rejectWithValue("No Record Found");
@@ -41,7 +41,7 @@ export const GetTresmarkCrossesPremiumsAPI = createAsyncThunk(
             responseMessage
               .toLowerCase()
               .includes(
-                "WatchList_WatchListServiceManager_GetTresmarkCrossesPremiums_03".toLowerCase()
+                "WatchList_WatchListServiceManager_GetTresmarkCrossesPremiums_03".toLowerCase(),
               )
           ) {
             return rejectWithValue("Something went wrong");
@@ -53,11 +53,14 @@ export const GetTresmarkCrossesPremiumsAPI = createAsyncThunk(
           console.log("", response.data);
           return rejectWithValue("Something went wrong");
         }
+      } else {
+        console.log("", error);
+        return rejectWithValue("Something went wrong");
       }
     } catch (error) {
       // Reject with error message
       console.log("", error);
       return rejectWithValue("Something went wrong");
     }
-  }
+  },
 );

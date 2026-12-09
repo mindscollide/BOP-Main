@@ -43,7 +43,7 @@ const TresmarkCrosses = () => {
 
   // ---------------- FETCH ON MOUNT ----------------
   useEffect(() => {
-    dispatch(GetTresmarkCrossesPremiumsAPI());
+    dispatch(GetTresmarkCrossesPremiumsAPI({}));
   }, []);
 
   // ---------------- INITIAL TABLE BUILD ----------------
@@ -88,7 +88,7 @@ const TresmarkCrosses = () => {
     GetTresmarkCrossesPremiums,
   ]);
 
- 
+
   // ---------------- THROTTLED MQTT RATE UPDATE ----------------
   const throttledUpdateRef = useRef(
     throttle(() => {
@@ -148,7 +148,7 @@ const TresmarkCrosses = () => {
 
   // ---------------- RENDER ----------------
   return (
-    <>
+    <section className="mb-3">
       <h6
         className={
           location.pathname.toLowerCase().includes("treasury")
@@ -170,7 +170,7 @@ const TresmarkCrosses = () => {
           rowHoverBg={"#000"}
         />
       </div>
-    </>
+    </section>
   );
 };
 
