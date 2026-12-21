@@ -11,12 +11,15 @@ import GlobalTable from "../../../../../../components/common/table/GlobalTable";
 import BidAmountBox from "../../../../../../components/common/bidAmountBox/BidAmountBox";
 import { formatDateUTCToGMT } from "../../../../../../components/utils/timeFunction";
 import SectionLoader from "@/components/common/sectionLoader/SectionLoader";
+import {
+  drainSpotFeed,
+  hasPendingSpotFeed,
+  subscribeSpotFeed,
+} from "@/utils/spotFeedBuffer";
 
 // ── Selectors ─────────────────────────────────────────────────────────────────
 const selectCrossInstruments = (state) =>
   state.WatchListReducer.GetAllInstrumentForTreasury?.crossInstruments;
-const selectTreasuryFeed = (state) =>
-  state.RealtimeActionsSlice.TreasurySpotRatesFeed;
 const selectWorldCrosses = (state) =>
   state.WatchListReducer.GetBankSpotForTreasury?.worldCrosses || [];
 const selectWorldCurrencies = (state) =>
@@ -124,10 +127,93 @@ const COLUMNS = [
 const getRowKey = (record) =>
   `${record.instrumentID}-${record.secondaryInstrumentID}`;
 
+const reportedUnmatchedKeys = new Set(); // TEMP DEBUG: keeps the unmatched-key log to once per key
+
+// ── Pure feed applier — returns prevData (same ref) if nothing changed ────────
+// crosses / spots are the latest buffered values, one per instrument.
+const applyFeed = (crosses, spots, prevData) => {
+  const crossByKey = new Map(
+    crosses.map((c) => [`${c.instrumentID}_${c.secondaryInstrumentID}`, c])
+  );
+  const spotByInstrument = new Map(spots.map((s) => [s.instrumentID, s]));
+  let changed = false;
+
+  const next = prevData.map((item) => {
+    let updated = item;
+
+    const cross = crossByKey.get(
+      `${item.instrumentID}_${item.secondaryInstrumentID}`
+    );
+    const spot = spotByInstrument.get(item.instrumentID);
+
+    // Cross rate update — only when bid/ask really changed
+    if (
+      cross &&
+      (Number(item.worldCrossBid) !== Number(cross.bid) ||
+        Number(item.worldCrossOffer) !== Number(cross.ask))
+    ) {
+      updated = {
+        ...updated,
+        worldCrossBid: cross.bid,
+        worldCrossOffer: cross.ask,
+        time: cross.updateDateTime,
+      };
+
+      // instrumentID 21: the cross rate also drives the Parity/Currency
+      // columns, even when there is no instrumentParitySpot.
+      if (item.instrumentID === 21) {
+        updated = {
+          ...updated,
+          worldCurBid: cross.bid,
+          worldCurOffer: cross.ask,
+          time: cross.updateDateTime,
+
+        };
+      }
+
+      changed = true;
+    }
+
+    // Parity spot update for every instrument except 21
+    if (
+      spot &&
+      item.instrumentID !== 21 &&
+      (Number(updated.worldCurBid) !== Number(spot.bid) ||
+        Number(updated.worldCurOffer) !== Number(spot.ask))
+    ) {
+      updated = {
+        ...updated,
+        worldCurBid: spot.bid,
+        worldCurOffer: spot.ask,
+        // time of the cross that came in the same message as this spot (as before);
+        // a spot-only message has no cross, so fall back instead of crashing
+        time: spot.updateDateTime ?? spot.updateDateTime ?? updated.time,
+      };
+
+      changed = true;
+    }
+
+    return updated;
+  });
+
+  // TEMP DEBUG [ID21] — step 3: what applyFeed did with row(s) of instrument 21
+  if (
+    crosses.some((c) => c.instrumentID === 21) ||
+    spots.some((s) => s.instrumentID === 21)
+  ) {
+    console.info("[ID21] 3/3 applyFeed", {
+      changed,
+      rowsBefore: prevData.filter((r) => r.instrumentID === 21),
+      rowsAfter: next.filter((r) => r.instrumentID === 21),
+    });
+  }
+
+  return changed ? next : prevData;
+};
+
 // ── Component ─────────────────────────────────────────────────────────────────
 const BankSpot = memo(() => {
   const crossInstruments = useSelector(selectCrossInstruments, shallowEqual);
-  const fullFeed = useSelector(selectTreasuryFeed);
   const worldCrosses = useSelector(selectWorldCrosses, shallowEqual);
   const worldCurrencies = useSelector(selectWorldCurrencies, shallowEqual);
   const isLoading = useSelector(selectIsLoading);
@@ -135,8 +221,7 @@ const BankSpot = memo(() => {
   const [processedData, setProcessedData] = useState([]);
 
   const rafRef = useRef(null);
-  const pendingFeed = useRef(null);
-  const lastFeedRef = useRef(null); // ✅ tracks last applied feed values for diffing
+  const rowsReadyRef = useRef(false); // base rows exist, so buffered feed can be applied
 
   // ── Build base rows from static Redux data ────────────────────────────────
   const enrichedData = useMemo(() => {
@@ -167,143 +252,70 @@ const BankSpot = memo(() => {
     });
   }, [crossInstruments, worldCrosses, worldCurrencies]);
 
-  // Sync enriched base data → processedData (static data changes only)
-  useEffect(() => {
-    if (enrichedData.length > 0) {
-      lastFeedRef.current = null; // ✅ reset feed diff tracker on base data change
-      setProcessedData(enrichedData);
-    }
-  }, [enrichedData]);
-
-  // ── Pure feed applier — returns prevData (same ref) if nothing changed ────
-
-
-const applyFeed = useCallback((feed, prevData) => {
-  const { instrumentCrossRate: cross, instrumentParitySpot: spot } = feed;
-  let changed = false;
-
-  const next = prevData.map((item) => {
-    let updated = item;
-
-    // Cross rate update
-    if (
-      cross &&
-      item.instrumentID === cross.instrumentID &&
-      item.secondaryInstrumentID === cross.secondaryInstrumentID &&
-      (
-        Number(item.worldCrossBid) !== Number(cross.bid) ||
-        Number(item.worldCrossOffer) !== Number(cross.ask)
-      )
-    ) {
-      updated = {
-        ...updated,
-        worldCrossBid: cross.bid,
-        worldCrossOffer: cross.ask,
-        time: cross.updateDateTime,
-      };
-
-      // Only Gold (instrumentID 21):
-      // Cross rate also updates Parity/Currency fields,
-      // even when instrumentParitySpot is null.
-      if (item.instrumentID === 21) {
-        updated = {
-          ...updated,
-          worldCurBid: cross.bid,
-          worldCurOffer: cross.ask,
-        };
-      }
-
-      changed = true;
-    }
-
-    // Existing Parity spot update for non-Gold instruments
-    if (
-      spot &&
-      item.instrumentID === spot.instrumentID &&
-      item.instrumentID !== 21 &&
-      (
-        Number(updated.worldCurBid) !== Number(spot.bid) ||
-        Number(updated.worldCurOffer) !== Number(spot.ask)
-      )
-    ) {
-      updated = {
-        ...updated,
-        worldCurBid: spot.bid,
-        worldCurOffer: spot.ask,
-        time: cross.updateDateTime,
-
-      };
-
-      changed = true;
-    }
-
-    return updated;
-  });
-
-  // Return the same reference when no values changed
-  return changed ? next : prevData;
-}, []);
-
-
-
-  // ── RAF-batched feed effect with value-level diffing ──────────────────────
-  useEffect(() => {
-    if (!fullFeed) return;
-
-    const cross = fullFeed.instrumentCrossRate;
-    const spot = fullFeed.instrumentParitySpot;
-    const last = lastFeedRef.current;
-
-    // ✅ Bail out if all tracked values are identical to last applied feed
-    //    This is the primary guard against the "Maximum update depth exceeded" loop:
-    //    Redux may emit a new fullFeed object reference even when values haven't
-    //    changed, which would otherwise re-trigger this effect every render.
-    if (
-      last &&
-      last.crossBid === cross?.bid &&
-      last.crossAsk === cross?.ask &&
-      last.crossID === cross?.instrumentID &&
-      last.crossSecID === cross?.secondaryInstrumentID &&
-      last.crossTime === cross?.updateDateTime &&
-      last.spotBid === spot?.bid &&
-      last.spotAsk === spot?.ask &&
-      last.spotID === spot?.instrumentID
-    ) {
-      return;
-    }
-
-    // ✅ Snapshot values for next render's diff
-    lastFeedRef.current = {
-      crossBid: cross?.bid,
-      crossAsk: cross?.ask,
-      crossID: cross?.instrumentID,
-      crossSecID: cross?.secondaryInstrumentID,
-      crossTime: cross?.updateDateTime,
-      spotBid: spot?.bid,
-      spotAsk: spot?.ask,
-      spotID: spot?.instrumentID,
-    };
-
-    // ✅ Always overwrite — only the latest feed snapshot matters
-    pendingFeed.current = fullFeed;
-
+  // ── Feed buffer → table (one drain per animation frame) ───────────────────
+  // Dashboard pushes every TREASURY_SPOT_RATES_FEED message into spotFeedBuffer,
+  // which keeps the latest cross/spot per instrument. Draining it here applies
+  // all of them together, so a message for one instrument can't be overwritten
+  // by a message for another.
+  const scheduleDrain = useCallback(() => {
     // ✅ Only schedule one RAF per frame
     if (rafRef.current) return;
 
     rafRef.current = requestAnimationFrame(() => {
       rafRef.current = null;
-      const feed = pendingFeed.current;
-      pendingFeed.current = null;
-      if (!feed) return;
+      // keep values buffered until the base rows exist
+      if (!rowsReadyRef.current || !hasPendingSpotFeed()) return;
 
-      setProcessedData((prev) => applyFeed(feed, prev));
+      const { crosses, spots } = drainSpotFeed();
+
+      // TEMP DEBUG [ID21] — step 2: what the buffer handed to the table this frame
+      const cross21 = crosses.filter((c) => c.instrumentID === 21);
+      const spot21 = spots.filter((s) => s.instrumentID === 21);
+      if (cross21.length || spot21.length) {
+        console.info("[ID21] 2/3 drained from buffer", {
+          crosses: cross21,
+          spots: spot21,
+        });
+      }
+
+      setProcessedData((prev) => {
+        // TEMP DEBUG — report (once per key) feed rates that match no table row
+        const rowKeys = new Set(
+          prev.map((r) => `${r.instrumentID}_${r.secondaryInstrumentID}`)
+        );
+        crosses.forEach((c) => {
+          const key = `${c.instrumentID}_${c.secondaryInstrumentID}`;
+          if (rowKeys.has(key) || reportedUnmatchedKeys.has(key)) return;
+          reportedUnmatchedKeys.add(key);
+          console.info(
+            `[BankSpot] feed cross ${key} matches NO row. Rows for instrument ${c.instrumentID}:`,
+            prev
+              .filter((r) => r.instrumentID === c.instrumentID)
+              .map((r) => `${r.instrumentID}_${r.secondaryInstrumentID}`)
+          );
+        });
+        return applyFeed(crosses, spots, prev);
+      });
     });
-  }, [fullFeed, applyFeed]);
+  }, []);
+
+  useEffect(() => subscribeSpotFeed(scheduleDrain), [scheduleDrain]);
+
+  // Sync enriched base data → processedData (static data changes only)
+  useEffect(() => {
+    if (enrichedData.length > 0) {
+      rowsReadyRef.current = true;
+      setProcessedData(enrichedData);
+      // apply anything the feed buffered before the rows were ready
+      scheduleDrain();
+    }
+  }, [enrichedData, scheduleDrain]);
 
   // ── Cleanup RAF on unmount ────────────────────────────────────────────────
   useEffect(() => {
     return () => {
       if (rafRef.current) cancelAnimationFrame(rafRef.current);
+      rafRef.current = null;
     };
   }, []);
 

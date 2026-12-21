@@ -66,11 +66,11 @@ import {
   setTreasuryForwardRates,
   setTreasuryFowardsTenorsChanges,
   setTreasuryNonFeDiscounting,
-  setTreasurySpotRatesFeed,
   setTresmarkCrossPremiumRates,
   tenorWiseFowardsRatesPublishedActions,
 } from "@/store/realtimeActionsSlicer/realtimeActionSlice";
 import { formatDateToUTC } from "@/utils/formatters";
+import { pushSpotFeed } from "@/utils/spotFeedBuffer";
 import { LogoutApi } from "../loginScreens/authActions/logoutAction";
 import DealBox from "@/components/features/dealbox/DealBox";
 import {
@@ -391,10 +391,19 @@ const Dashboard = () => {
 
         // ✅ Spot/Forward rates — wrap in transition
         case "TREASURY_SPOT_RATES_FEED":
-       
-          startTransition(() => {
-            dispatch(setTreasurySpotRatesFeed(payload));
-          });
+          // Buffered per instrument outside React/Redux so back-to-back messages
+          // for different instruments can't overwrite each other (see spotFeedBuffer).
+          // TEMP DEBUG [ID21] — step 1: did the message arrive from the broker?
+          if (
+            payload?.instrumentCrossRate?.instrumentID === 21 ||
+            payload?.instrumentParitySpot?.instrumentID === 21
+          ) {
+            console.info("[ID21] 1/3 MQTT arrived", new Date().toISOString(), {
+              cross: payload.instrumentCrossRate,
+              spot: payload.instrumentParitySpot,
+            });
+          }
+          pushSpotFeed(payload);
           break;
         case "DISPATCHER_SPOT_RATES":
           startTransition(() => {
@@ -473,6 +482,7 @@ const Dashboard = () => {
           break;
 
         case "TREASURY_NOP_UPDATED":
+
           dispatch(GetNOPDataAPI({ navigate }));
 
           const startDate = new Date();
@@ -486,6 +496,9 @@ const Dashboard = () => {
             EndDate: formatDateToUTC(endDate, 1),
           };
           dispatch(GetMisDataByRangeAPI({ navigate, Data }));
+
+        console.log("TREASURY_NOP_UPDATED event received", payload);
+
           break;
 
         // ✅ Categories
@@ -509,7 +522,6 @@ const Dashboard = () => {
             token !== payload.loginDetials.token &&
             Number(userId) === Number(payload.loginDetials.userID)
           ) {
-            // localStorage.clear();
             dispatch(LogoutApi({ navigate }));
           }
           break;
