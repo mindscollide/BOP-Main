@@ -25,13 +25,13 @@ export const useMqttClient = ({
       clientRef.current.subscribe(topic, {
         qos: 0,
         onSuccess: () => {
-          console.log(`Subscribed: ${topic}`);
+          console.info(`[MQTT] topic subscribed: ${topic}`);
           setSubscribedTopics((prev) =>
             prev.includes(topic) ? prev : [...prev, topic],
           );
         },
         onFailure: (err) => {
-          console.error(`Subscribe failed: ${topic}`, err?.errorMessage);
+          console.error(`[MQTT] topic NOT subscribed: ${topic}`, err?.errorMessage);
         },
       });
     });
@@ -44,11 +44,11 @@ export const useMqttClient = ({
     topics.forEach((topic) => {
       clientRef.current.unsubscribe(topic, {
         onSuccess: () => {
-          console.log(`Unsubscribed: ${topic}`);
+          console.info(`[MQTT] topic unsubscribed: ${topic}`);
           setSubscribedTopics((prev) => prev.filter((t) => t !== topic));
         },
         onFailure: (err) => {
-          console.error(`Unsubscribe failed: ${topic}`, err?.errorMessage);
+          console.error(`[MQTT] topic NOT unsubscribed: ${topic}`, err?.errorMessage);
         },
       });
     });
@@ -73,9 +73,8 @@ export const useMqttClient = ({
           pingMsg.qos = 0;
           pingMsg.retained = false;
           clientRef.current.send(pingMsg);
-          console.log("Keep-alive ping sent");
         } catch (e) {
-          console.warn("Keep-alive ping failed:", e.message);
+          console.error("Keep-alive ping failed:", e.message);
         }
       }
     }, 30_000); // every 30 seconds
@@ -97,7 +96,7 @@ export const useMqttClient = ({
   // ✅ Connection lost handler
   const onConnectionLost = useCallback(
     (resObj) => {
-      console.warn("MQTT connection lost:", resObj?.errorMessage);
+      console.info("[MQTT] connection lost — all topics are now unsubscribed");
       setIsConnected(false);
       setSubscribedTopics([]);
       stopPing(); // ✅ stop ping on disconnect
@@ -111,10 +110,7 @@ export const useMqttClient = ({
     ({ subscribeID, userID }) => {
       if (!subscribeID) return;
 
-      if (clientRef.current?.isConnected()) {
-        console.warn("MQTT already connected, skipping.");
-        return;
-      }
+      if (clientRef.current?.isConnected()) return;
 
       // ✅ Create client only once
       if (!clientRef.current) {
@@ -147,7 +143,6 @@ export const useMqttClient = ({
       // ✅ Only set onConnected ONCE to avoid duplicate subscriptions
       if (!onConnectedSetRef.current) {
         clientRef.current.onConnected = () => {
-          console.log("MQTT connected / reconnected");
           setIsConnected(true);
           subscribeToTopics(topicsToSubscribeRef.current);
           startPing(); // ✅ start keep-alive on every connect/reconnect
@@ -157,9 +152,7 @@ export const useMqttClient = ({
 
       try {
         clientRef.current.connect({
-          onSuccess: () => {
-            console.log("MQTT initial connect success");
-          },
+          onSuccess: () => {},
           onFailure: (err) => {
             console.error("MQTT connect failed:", err?.errorMessage);
             setIsConnected(false);
@@ -193,7 +186,6 @@ export const useMqttClient = ({
       setIsConnected(false);
       setSubscribedTopics([]);
       stopPing(); // ✅ stop ping on manual disconnect
-      console.log("MQTT manually disconnected");
     }
   }, [stopPing]);
 

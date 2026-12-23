@@ -409,7 +409,7 @@ const DailyTrade = () => {
       ellipsis: true,
       render: (transactionDateTime) => {
         // Format the date and time
-        return transactionDateTime !== "-"
+        return transactionDateTime && transactionDateTime !== "-"
           ? moment(convertDateTimeIntoLocal(transactionDateTime)).format(
               "DD-MM-YYYY"
             )
@@ -425,7 +425,7 @@ const DailyTrade = () => {
       ellipsis: true,
       render: (transactionDateTime) => {
         // Format the date and time
-        return transactionDateTime !== "-"
+        return transactionDateTime && transactionDateTime !== "-"
           ? moment(convertDateTimeIntoLocal(transactionDateTime)).format(
               "h:mm a"
             )
@@ -528,7 +528,7 @@ const DailyTrade = () => {
       ellipsis: true,
       render: (txnAcceptedTime) => {
         // Format the date and time
-        return txnAcceptedTime !== "-"
+        return txnAcceptedTime && txnAcceptedTime !== "-"
           ? moment(convertDateTimeIntoLocal(txnAcceptedTime)).format(
               "h:mm:ss A"
             )
@@ -1093,7 +1093,9 @@ const DailyTrade = () => {
         let record = {
           ...transaction,
           txnID: transaction.txnid,
-          transactionDateTime: transaction.settlementDateTime,
+          transactionDateTime: transaction.settlementDateTime || null,
+          txnAcceptedTime: transaction.settlementDateTime || null, 
+          squaringRate: transaction.treasuryRate || null, 
         };
         setTableData((prev) => [record, ...prev]);
       }

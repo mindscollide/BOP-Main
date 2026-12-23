@@ -127,8 +127,6 @@ const COLUMNS = [
 const getRowKey = (record) =>
   `${record.instrumentID}-${record.secondaryInstrumentID}`;
 
-const reportedUnmatchedKeys = new Set(); // TEMP DEBUG: keeps the unmatched-key log to once per key
-
 // ── Pure feed applier — returns prevData (same ref) if nothing changed ────────
 // crosses / spots are the latest buffered values, one per instrument.
 const applyFeed = (crosses, spots, prevData) => {
@@ -196,18 +194,6 @@ const applyFeed = (crosses, spots, prevData) => {
     return updated;
   });
 
-  // TEMP DEBUG [ID21] — step 3: what applyFeed did with row(s) of instrument 21
-  if (
-    crosses.some((c) => c.instrumentID === 21) ||
-    spots.some((s) => s.instrumentID === 21)
-  ) {
-    console.info("[ID21] 3/3 applyFeed", {
-      changed,
-      rowsBefore: prevData.filter((r) => r.instrumentID === 21),
-      rowsAfter: next.filter((r) => r.instrumentID === 21),
-    });
-  }
-
   return changed ? next : prevData;
 };
 
@@ -267,35 +253,7 @@ const BankSpot = memo(() => {
       if (!rowsReadyRef.current || !hasPendingSpotFeed()) return;
 
       const { crosses, spots } = drainSpotFeed();
-
-      // TEMP DEBUG [ID21] — step 2: what the buffer handed to the table this frame
-      const cross21 = crosses.filter((c) => c.instrumentID === 21);
-      const spot21 = spots.filter((s) => s.instrumentID === 21);
-      if (cross21.length || spot21.length) {
-        console.info("[ID21] 2/3 drained from buffer", {
-          crosses: cross21,
-          spots: spot21,
-        });
-      }
-
-      setProcessedData((prev) => {
-        // TEMP DEBUG — report (once per key) feed rates that match no table row
-        const rowKeys = new Set(
-          prev.map((r) => `${r.instrumentID}_${r.secondaryInstrumentID}`)
-        );
-        crosses.forEach((c) => {
-          const key = `${c.instrumentID}_${c.secondaryInstrumentID}`;
-          if (rowKeys.has(key) || reportedUnmatchedKeys.has(key)) return;
-          reportedUnmatchedKeys.add(key);
-          console.info(
-            `[BankSpot] feed cross ${key} matches NO row. Rows for instrument ${c.instrumentID}:`,
-            prev
-              .filter((r) => r.instrumentID === c.instrumentID)
-              .map((r) => `${r.instrumentID}_${r.secondaryInstrumentID}`)
-          );
-        });
-        return applyFeed(crosses, spots, prev);
-      });
+      setProcessedData((prev) => applyFeed(crosses, spots, prev));
     });
   }, []);
 

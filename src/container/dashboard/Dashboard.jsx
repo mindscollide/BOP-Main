@@ -106,8 +106,6 @@ const Dashboard = () => {
   const location = useLocation();
   const audioRef = useRef(null);
   const isSoundOnRef = useRef(false);
-  const prevTopicRef = useRef(null);
-  const prevPathRef = useRef(null);
   const chatModal = useSelector((state) => state.modalReducer.chatModal);
   const settingData = useSelector((state) => state.settingSlicer.settingData);
   const handleMqttMessageRef = useRef(null);
@@ -172,10 +170,10 @@ const Dashboard = () => {
               audioRef.current.currentTime = 0;
               audioRef.current
                 .play()
-                .catch((err) => console.log("Ringtone play blocked:", err));
+                .catch((err) => console.error("Ringtone play blocked:", err));
             }
           } catch (error) {
-            console.log("Error handling INCOMING_CHAT:", error);
+            console.error("Error handling INCOMING_CHAT:", error);
           }
           break;
 
@@ -393,16 +391,6 @@ const Dashboard = () => {
         case "TREASURY_SPOT_RATES_FEED":
           // Buffered per instrument outside React/Redux so back-to-back messages
           // for different instruments can't overwrite each other (see spotFeedBuffer).
-          // TEMP DEBUG [ID21] — step 1: did the message arrive from the broker?
-          if (
-            payload?.instrumentCrossRate?.instrumentID === 21 ||
-            payload?.instrumentParitySpot?.instrumentID === 21
-          ) {
-            console.info("[ID21] 1/3 MQTT arrived", new Date().toISOString(), {
-              cross: payload.instrumentCrossRate,
-              spot: payload.instrumentParitySpot,
-            });
-          }
           pushSpotFeed(payload);
           break;
         case "DISPATCHER_SPOT_RATES":
@@ -496,9 +484,6 @@ const Dashboard = () => {
             EndDate: formatDateToUTC(endDate, 1),
           };
           dispatch(GetMisDataByRangeAPI({ navigate, Data }));
-
-        console.log("TREASURY_NOP_UPDATED event received", payload);
-
           break;
 
         // ✅ Categories
@@ -513,7 +498,6 @@ const Dashboard = () => {
           dispatch(categoryisDeleted(payload));
           break;
         case "LOGIN":
-          console.log("LOGIN event received", payload);
           // Handle login event if necessary
           let token = localStorage.getItem("token");
           let userId = localStorage.getItem("userID");
@@ -532,7 +516,6 @@ const Dashboard = () => {
           break;
 
         case "BID_OFFER_STATUS_UPDATED":
-          console.log(payload, "BID_OFFER_STATUS_UPDATED");
           dispatch(setBidOfferStatus(payload));
           break;
         case "HOLIDAY_CREATED":
@@ -560,7 +543,6 @@ const Dashboard = () => {
           });
           break;
         default:
-          console.warn("No specific handler for this message type", payload);
           break;
       }
     },
@@ -571,9 +553,7 @@ const Dashboard = () => {
   const mqttConfig = useMemo(
     () => ({
       onMessageArrivedCallback: handleMqttMessage,
-      onConnectionLostCallback: () => {
-        console.warn("MQTT disconnected inside feature");
-      },
+      onConnectionLostCallback: () => {},
     }),
     [handleMqttMessage]
   );
@@ -584,67 +564,38 @@ const Dashboard = () => {
     isConnected,
   } = useMqttClient(mqttConfig);
 
+  // Category rates are only shown on the /BOP/category route, so the topic is
+  // subscribed only while the user is there and unsubscribed when they leave,
+  // switch category, or the connection drops (cleanup below).
   useEffect(() => {
-    if (isTreasury || isDealer) {
-      if (!categoryValue) return;
+    if (!isConnected || !(isTreasury || isDealer) || !categoryValue) return;
+    if (!/\/category(\/|$)/i.test(location.pathname)) return;
 
-      const newTopic = `BOP_TREASURY_CATEGORY_RATES_${categoryValue.value}`;
+    const topic = `BOP_TREASURY_CATEGORY_RATES_${categoryValue.value}`;
+    subscribeToTopics([topic]);
 
-      // Subscribe to the new topic
-      subscribeToTopics([newTopic]);
-      console.log("Subscribed to:", newTopic);
+    return () => {
+      unsubscribeFromTopics([topic]);
+    };
+  }, [categoryValue, location.pathname, isConnected]);
 
-      // Store this topic as previous for next run
-      if (prevTopicRef.current !== newTopic) {
-        prevTopicRef.current = newTopic;
-      }
+  // The treasury live-rates feed is only needed on the /BOP/treasury route:
+  // subscribe while the user is there (and the market is on), unsubscribe on
+  // every other route — including when the app first loads somewhere else.
+  useEffect(() => {
+    if (!isConnected || !(isTreasury || isDealer)) return;
+
+    const isTreasuryPath = /\/treasury(\/|$)/i.test(location.pathname);
+
+    if (!isTreasuryPath) {
+      unsubscribeFromTopics(["BOP_REAL_TIME_FEED_TREASURY"]);
+      return;
     }
 
-    // Cleanup to unsubscribe the previous topic
-    return () => {
-      if (prevTopicRef.current) {
-        unsubscribeFromTopics([prevTopicRef.current]);
-        console.log("Unsubscribed from:", prevTopicRef.current);
-      }
-    };
-  }, [categoryValue]);
-
-  useEffect(() => {
-    if (!isConnected) return;
-
-    const isTreasuryPath = location.pathname.includes("treasury");
-
-    //make isTreasuryCommented
-    if (isTreasury || isDealer) {
-      if (marketStatus) {
-        // Subscribe only when status is true AND path is treasury
-        subscribeToTopics(["BOP_REAL_TIME_FEED_TREASURY"]);
-        console.log("Subscribed to BOP_REAL_TIME_FEED_TREASURY");
-      } else {
-        // Unsubscribe when status is false OR path is not treasury
-        // unsubscribeFromTopics(["BOP_REAL_TIME_FEED_TREASURY"]);
-        console.log("Unsubscribed from BOP_REAL_TIME_FEED_TREASURY");
-      }
+    if (marketStatus) {
+      subscribeToTopics(["BOP_REAL_TIME_FEED_TREASURY"]);
     }
   }, [location.pathname, isConnected, marketStatus]);
-
-  // Handle unsubscription only when leaving treasury path
-  useEffect(() => {
-    const handlePathChange = () => {
-      const wasTreasury = prevPathRef.current?.includes("treasury");
-      const isNowTreasury = location.pathname.includes("treasury");
-
-      // Unsubscribe only if we're leaving treasury path
-      if (wasTreasury && !isNowTreasury) {
-        unsubscribeFromTopics(["BOP_REAL_TIME_FEED_TREASURY"]);
-        console.log("Unsubscribed from BOP_REAL_TIME_FEED_TREASURY");
-      }
-
-      prevPathRef.current = location.pathname;
-    };
-
-    handlePathChange();
-  }, [location.pathname]);
 
   useEffect(() => {
     let getTradeRights = JSON.parse(localStorage.getItem("isTradeRights"));
@@ -698,7 +649,7 @@ const Dashboard = () => {
       try {
         setIsMarketOn(marketStatus);
       } catch (error) {
-        console.log(error, "Error in market status useEffect");
+        console.error("Error in market status useEffect:", error);
       }
     }
   }, [marketStatus]);
