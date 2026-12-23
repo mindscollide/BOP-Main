@@ -273,7 +273,7 @@ const dealerReducer = createSlice({
         (state, { payload }) => {
           state.publishTenorWiseForwardsLoading = false;
           state.publishTenorwiseForwardRates = null;
-          state.error = payload;
+          state.responseMessage = payload;
           state.errorSeverity = "error";
         }
       )

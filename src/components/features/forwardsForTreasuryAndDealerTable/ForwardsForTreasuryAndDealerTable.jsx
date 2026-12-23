@@ -319,7 +319,7 @@ const TenoreWiseCurrentAndLastRates = ({
     if (duplicates.length > 0) {
       dispatch(
         setGlobalSnackBarMessage(
-          `Duplicate tenorDays found: ${[...new Set(duplicates)].join(", ")}`
+          `Duplicate tenor Days found: ${[...new Set(duplicates)].join(", ")}`
         )
       );
 
